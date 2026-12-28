@@ -353,6 +353,192 @@ input:checked+.slider:before{transform:translateX(19px);}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+<script>
+/* ===== MedSafe: LOGIN FIREBASE (Authentication email/password) =====
+   Tutte le richieste al database passano da qui. Se il dispositivo ha ancora
+   le regole aperte non cambia nulla (nessun login richiesto). Appena il database
+   risponde "permesso negato" per un dispositivo protetto, compare la schermata
+   di accesso: email e password si inseriscono una volta, sul telefono resta
+   solo un codice di rinnovo (mai la password). */
+(function(){
+  var _fetch = window.fetch.bind(window);
+  var KEY_LS = 'medsafe_auth_v1';
+  var st = { idToken:'', exp:0, refresh:'', email:'' };
+  try { var sv = JSON.parse(localStorage.getItem(KEY_LS)||'{}'); if (sv.refresh) { st.refresh = sv.refresh; st.email = sv.email||''; } } catch(e){}
+  var prompting = false;
+
+  function cfg(){ try { return (typeof fbConfig !== 'undefined' && fbConfig) ? fbConfig : {}; } catch(e){ return {}; } }
+  function save(){ try { localStorage.setItem(KEY_LS, JSON.stringify({ refresh: st.refresh, email: st.email })); } catch(e){} }
+
+  async function refreshToken(){
+    var k = cfg().apiKey; if (!k || !st.refresh) return false;
+    try {
+      var r = await _fetch('https://securetoken.googleapis.com/v1/token?key=' + encodeURIComponent(k), {
+        method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:'grant_type=refresh_token&refresh_token=' + encodeURIComponent(st.refresh) });
+      if (!r.ok) { if (r.status === 400) { st.refresh=''; save(); } return false; }
+      var j = await r.json();
+      st.idToken = j.id_token; st.refresh = j.refresh_token || st.refresh;
+      st.exp = Date.now() + (parseInt(j.expires_in||'3600',10) - 300) * 1000; save();
+      return true;
+    } catch(e){ return false; }
+  }
+  async function getToken(){
+    if (!st.refresh) return '';
+    if (st.idToken && Date.now() < st.exp) return st.idToken;
+    return (await refreshToken()) ? st.idToken : '';
+  }
+  async function signIn(email, pwd){
+    var k = cfg().apiKey; if (!k) throw new Error('Chiave Firebase mancante: apri Configurazione e controllala.');
+    var r = await _fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + encodeURIComponent(k), {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ email: email, password: pwd, returnSecureToken: true }) });
+    var j = await r.json();
+    if (!r.ok) throw new Error('Email o password non corrette.');
+    st.idToken = j.idToken; st.refresh = j.refreshToken; st.email = email;
+    st.exp = Date.now() + (parseInt(j.expiresIn||'3600',10) - 300) * 1000; save();
+  }
+
+  function showLogin(){
+    if (prompting) return; prompting = true;
+    var d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(5,10,25,.96);display:flex;align-items:center;justify-content:center;padding:20px;font-family:-apple-system,Segoe UI,sans-serif';
+    d.innerHTML = '<div style="max-width:340px;width:100%;background:#12192e;border:1px solid #2a3556;border-radius:16px;padding:22px;color:#e8ecf8">'
+      + '<div style="font-size:20px;font-weight:700;margin-bottom:4px">Accesso MedSafe</div>'
+      + '<div style="font-size:13px;color:#9aa6c8;margin-bottom:14px">Inserisci email e password della tua famiglia.</div>'
+      + '<input id="ms-em" type="email" autocomplete="username" placeholder="Email" style="width:100%;box-sizing:border-box;padding:12px;margin-bottom:10px;border-radius:10px;border:1px solid #2a3556;background:#0a0f1e;color:#fff;font-size:16px">'
+      + '<input id="ms-pw" type="password" autocomplete="current-password" placeholder="Password" style="width:100%;box-sizing:border-box;padding:12px;margin-bottom:10px;border-radius:10px;border:1px solid #2a3556;background:#0a0f1e;color:#fff;font-size:16px">'
+      + '<div id="ms-err" style="min-height:18px;color:#ff8a8a;font-size:13px;margin-bottom:8px"></div>'
+      + '<button id="ms-go" style="width:100%;padding:13px;border:0;border-radius:10px;background:#2b6cf0;color:#fff;font-size:16px;font-weight:600">Accedi</button></div>';
+    document.body.appendChild(d);
+    var em = d.querySelector('#ms-em'), pw = d.querySelector('#ms-pw'), er = d.querySelector('#ms-err'), go = d.querySelector('#ms-go');
+    em.value = st.email || '';
+    async function doLogin(){
+      er.textContent = ''; go.disabled = true; go.textContent = 'Accesso...';
+      try { await signIn(em.value.trim(), pw.value); location.reload(); }
+      catch(e){ er.textContent = e.message || 'Accesso non riuscito.'; go.disabled = false; go.textContent = 'Accedi'; }
+    }
+    go.onclick = doLogin; pw.onkeydown = function(ev){ if (ev.key === 'Enter') doLogin(); };
+  }
+
+  window.msAuth = {
+    loggedIn: function(){ return !!st.refresh; },
+    email: function(){ return st.email || ''; },
+    changePassword: async function(cur, neu){
+      var k = cfg().apiKey; if (!k || !st.email) throw new Error('Nessun account attivo su questo telefono.');
+      var r = await _fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + encodeURIComponent(k), {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ email: st.email, password: cur, returnSecureToken: true }) });
+      var j = await r.json();
+      if (!r.ok) {
+        var m0 = (j.error && j.error.message) || '';
+        throw new Error(m0.indexOf('TOO_MANY') >= 0 ? 'Troppi tentativi: riprova tra qualche minuto.' : 'La password attuale non \u00e8 corretta.');
+      }
+      var r2 = await _fetch('https://identitytoolkit.googleapis.com/v1/accounts:update?key=' + encodeURIComponent(k), {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ idToken: j.idToken, password: neu, returnSecureToken: true }) });
+      var j2 = await r2.json();
+      if (!r2.ok) {
+        var m = (j2.error && j2.error.message) || '';
+        throw new Error(m.indexOf('WEAK_PASSWORD') >= 0 ? 'Firebase considera la password troppo debole.' : 'Cambio non riuscito, riprova tra poco.');
+      }
+      st.idToken = j2.idToken; st.refresh = j2.refreshToken;
+      st.exp = Date.now() + (parseInt(j2.expiresIn||'3600',10) - 300) * 1000; save();
+    }
+  };
+
+  window.msLogout = function(){ st = { idToken:'', exp:0, refresh:'', email:'' }; try { localStorage.removeItem(KEY_LS); } catch(e){} location.reload(); };
+
+  window.fetch = async function(url, opts){
+    var base = cfg().databaseURL;
+    if (typeof url !== 'string' || !base || url.indexOf(base) !== 0) return _fetch(url, opts);
+    var tok = await getToken();
+    var u = tok ? url + (url.indexOf('?') >= 0 ? '&' : '?') + 'auth=' + encodeURIComponent(tok) : url;
+    var r = await _fetch(u, opts);
+    if (r.status === 401 && url.indexOf('/devices/') >= 0) {
+      if (st.refresh && await refreshToken()) {            // token scaduto: rinnovo e riprovo una volta
+        var u2 = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'auth=' + encodeURIComponent(st.idToken);
+        r = await _fetch(u2, opts);
+      }
+      if (r.status === 401) { if (document.body) showLogin(); else document.addEventListener('DOMContentLoaded', showLogin); }
+    }
+    return r;
+  };
+})();
+</script>
+
+<script>
+/* ===== MedSafe: CAMBIO PASSWORD (pagina Dispositivo > Account) ===== */
+(function(){
+  var INPUT = 'width:100%;box-sizing:border-box;padding:12px;margin-bottom:10px;border-radius:10px;border:1px solid #2a3556;background:#0a0f1e;color:#fff;font-size:16px';
+  var BTN = 'padding:9px 14px;border-radius:10px;border:1px solid var(--border,#333);background:var(--surface,#1a2035);color:var(--text,#fff);font-size:13px;font-weight:600;cursor:pointer';
+
+  function checkPwd(neu, rep, cur){
+    if (neu.length < 10) return 'La nuova password deve avere almeno 10 caratteri.';
+    if (neu.length > 40) return 'La nuova password pu\u00f2 avere al massimo 40 caratteri.';
+    if (!/^[A-Za-z0-9]+$/.test(neu)) return 'Usa solo lettere e numeri, senza spazi, accenti o simboli.';
+    if (!/[A-Za-z]/.test(neu) || !/[0-9]/.test(neu)) return 'Serve almeno una lettera e almeno un numero.';
+    if (neu === cur) return 'La nuova password deve essere diversa da quella attuale.';
+    if (neu !== rep) return 'Le due nuove password non coincidono.';
+    return '';
+  }
+
+  function openDialog(){
+    var d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(5,10,25,.9);display:flex;align-items:center;justify-content:center;padding:20px;font-family:-apple-system,Segoe UI,sans-serif;overflow:auto';
+    d.innerHTML = '<div style="max-width:360px;width:100%;background:#12192e;border:1px solid #2a3556;border-radius:16px;padding:22px;color:#e8ecf8">'
+      + '<div style="font-size:19px;font-weight:700;margin-bottom:4px">Cambia password</div>'
+      + '<div id="ms-pw-acc" style="font-size:12px;color:#9aa6c8;margin-bottom:12px"></div>'
+      + '<div style="font-size:12px;color:#9aa6c8;background:#0a0f1e;border:1px solid #2a3556;border-radius:10px;padding:10px;margin-bottom:12px;line-height:1.5">'
+      + '<b style="color:#e8ecf8">Come deve essere la nuova password</b><br>'
+      + '&bull; da 10 a 40 caratteri (meglio 12 o pi\u00f9)<br>'
+      + '&bull; solo lettere e numeri, niente spazi o simboli<br>'
+      + '&bull; almeno una lettera e almeno un numero<br>'
+      + '&bull; diversa dalla attuale, non un nome o una data di nascita</div>'
+      + '<input id="ms-pw-cur" type="password" autocomplete="current-password" placeholder="Password attuale" style="' + INPUT + '">'
+      + '<input id="ms-pw-new" type="password" autocomplete="new-password" placeholder="Nuova password" style="' + INPUT + '">'
+      + '<input id="ms-pw-rep" type="password" autocomplete="new-password" placeholder="Ripeti la nuova password" style="' + INPUT + '">'
+      + '<div style="font-size:11px;color:#c9a64a;margin-bottom:8px;line-height:1.4">Se questo \u00e8 l\u2019account di un dispositivo e non quello della famiglia, la macchina va aggiornata con la nuova password: chiedi prima.</div>'
+      + '<div id="ms-pw-msg" style="min-height:18px;font-size:13px;margin-bottom:8px"></div>'
+      + '<div style="display:flex;gap:8px"><button id="ms-pw-ok" style="flex:1;padding:13px;border:0;border-radius:10px;background:#2b6cf0;color:#fff;font-size:15px;font-weight:600">Cambia password</button>'
+      + '<button id="ms-pw-x" style="padding:13px 16px;border:1px solid #2a3556;border-radius:10px;background:transparent;color:#e8ecf8;font-size:15px">Chiudi</button></div></div>';
+    document.body.appendChild(d);
+    var q = function(i){ return d.querySelector(i); };
+    q('#ms-pw-acc').textContent = 'Account: ' + window.msAuth.email();
+    var msg = q('#ms-pw-msg'), ok = q('#ms-pw-ok');
+    q('#ms-pw-x').onclick = function(){ d.remove(); };
+    ok.onclick = async function(){
+      var cur = q('#ms-pw-cur').value, neu = q('#ms-pw-new').value, rep = q('#ms-pw-rep').value;
+      msg.style.color = '#ff8a8a'; msg.textContent = '';
+      if (!cur) { msg.textContent = 'Inserisci la password attuale.'; return; }
+      var e = checkPwd(neu, rep, cur); if (e) { msg.textContent = e; return; }
+      ok.disabled = true; ok.textContent = 'Attendi...';
+      try {
+        await window.msAuth.changePassword(cur, neu);
+        q('#ms-pw-cur').value = q('#ms-pw-new').value = q('#ms-pw-rep').value = '';
+        msg.style.color = '#6fdc8c'; msg.textContent = 'Password cambiata. Usa la nuova al prossimo accesso.';
+        ok.style.display = 'none';
+      } catch(err) { msg.textContent = err.message || 'Cambio non riuscito.'; ok.disabled = false; ok.textContent = 'Cambia password'; }
+    };
+  }
+
+  function render(){
+    var info = document.getElementById('ms-acc-info'), btns = document.getElementById('ms-acc-btns');
+    if (!info || !btns || !window.msAuth) return;
+    btns.innerHTML = '';
+    if (window.msAuth.loggedIn()) {
+      info.textContent = 'Collegato come ' + window.msAuth.email();
+      var b1 = document.createElement('button'); b1.style.cssText = BTN; b1.textContent = 'Cambia password'; b1.onclick = openDialog;
+      var b2 = document.createElement('button'); b2.style.cssText = BTN; b2.textContent = 'Esci'; b2.onclick = function(){ if (confirm('Uscire da questo account? Dovrai rientrare con email e password.')) window.msLogout(); };
+      btns.appendChild(b1); btns.appendChild(b2);
+    } else {
+      info.textContent = 'Nessun accesso richiesto per questo dispositivo.';
+    }
+  }
+  document.addEventListener('DOMContentLoaded', render);
+  window.msAccRender = render;
+})();
+</script>
 </head>
 <body>
 <!-- GATE PIN ACCESSO: visibile di default, coperto SUBITO (prima di qualsiasi
@@ -500,6 +686,12 @@ input:checked+.slider:before{transform:translateX(19px);}
     <div class="stat-card"><div class="stat-val" id="dev-ip" style="font-size:14px;">—</div><div class="stat-lbl">IP locale</div></div>
     <div class="stat-card"><div class="stat-val" id="dev-serial" style="font-size:14px;">—</div><div class="stat-lbl">N° serie</div></div>
     <div class="stat-card"><div class="stat-val" style="font-size:14px;" id="dev-pwa-build">—</div><div class="stat-lbl">Build PWA</div></div>
+  </div>
+  <!-- Card account (login Firebase) -->
+  <div id="ms-acc-card" class="card" style="margin-bottom:10px;padding:14px 16px;">
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:4px;">&#128274; Account</div>
+    <div id="ms-acc-info" style="font-size:12px;color:var(--muted);margin-bottom:10px;">&mdash;</div>
+    <div id="ms-acc-btns" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
   </div>
   <!-- Card alimentazione -->
   <div id="dev-power-card" class="card" style="margin-bottom:10px;padding:14px 16px;">
@@ -1436,7 +1628,7 @@ input:checked+.slider:before{transform:translateX(19px);}
 // ── Identificativo di build della PWA (stesso schema del firmware FW_VERSION):
 // unico numero scritto qui, mostrato nell'app (pagina Dispositivo) - confronta
 // questo valore con quello che vedi nell'app per verificare che sia il file giusto ──
-const PWA_BUILD = "b68";
+const PWA_BUILD = "b69";
 // ── Device ID dall'URL (?device=MD-XXXX) - DEVE essere primo ──
 var _deviceId = (function() {
   var p = new URLSearchParams(window.location.search);
