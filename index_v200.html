@@ -1628,7 +1628,7 @@ input:checked+.slider:before{transform:translateX(19px);}
 // ── Identificativo di build della PWA (stesso schema del firmware FW_VERSION):
 // unico numero scritto qui, mostrato nell'app (pagina Dispositivo) - confronta
 // questo valore con quello che vedi nell'app per verificare che sia il file giusto ──
-const PWA_BUILD = "b69";
+const PWA_BUILD = "b70";
 // ── Device ID dall'URL (?device=MD-XXXX) - DEVE essere primo ──
 var _deviceId = (function() {
   var p = new URLSearchParams(window.location.search);
@@ -2942,6 +2942,7 @@ async function mddRicaricaConferma() {
     slotErr = logErr = 'Firebase non configurato';
   }
   renderMedicines();
+  refreshScorteIfVisible();
   // Posiziona in automatico il carosello sullo scomparto appena ricaricato,
   // cosi' non serve piu' andarci a mano (comando goto_slot gia' esistente sul
   // dispositivo). Parte solo se le scorte sono state salvate, e il dispositivo
@@ -3267,15 +3268,31 @@ async function renderScorte() {
         : qty<=3  ? '<span class="badge badge-red">QUASI VUOTO</span>'
         : qty<=6  ? '<span class="badge badge-amber">SCORTE BASSE</span>'
         : '<span class="badge badge-green">OK</span>';
-      return '<div style="display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--border);">' +
+      var rowClick = isExt ? '' : ' onclick="openMedDetail(\'' + m.id + '\')"';
+      var ricBtn = (!isExt && qty <= 6)
+        ? '<button onclick="event.stopPropagation();scorteRicarica(\'' + m.id + '\')" style="margin-top:7px;padding:6px 12px;border-radius:8px;border:1px solid ' + col + '66;background:' + col + '18;color:' + col + ';font-size:12px;font-weight:700;cursor:pointer;">&#128230; Ricarica</button>'
+        : '';
+      return '<div' + rowClick + ' style="display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--border);' + (isExt ? '' : 'cursor:pointer;') + '">' +
         '<div style="width:32px;height:32px;border-radius:8px;background:' + col + '18;border:1.5px solid ' + col + '44;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:' + col + ';flex-shrink:0;">' + (isExt ? '🌐' : 'S'+m.slot) + '</div>' +
         '<div style="flex:1;min-width:0;">' +
           '<div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + m.name + '</div>' +
           (isExt ? '' : '<div style="margin-top:5px;height:5px;background:var(--border);border-radius:5px;overflow:hidden;"><div style="height:100%;width:' + pct + '%;background:' + col + ';border-radius:5px;transition:width .4s;"></div></div>') +
+          ricBtn +
         '</div>' +
         (isExt ? badge : '<div style="text-align:right;flex-shrink:0;"><div style="font-size:16px;font-weight:700;color:' + col + ';">' + qty + '</div><div style="font-size:10px;color:var(--muted);">/ ' + (_slotMax||12) + '</div></div>') +
       '</div>';
     }).join('') + '</div>';
+}
+
+// Dalla pagina Scorte: apre la stessa scheda della medicina (con il pulsante Ricarica)
+// e mostra subito il pannello di ricarica.
+function scorteRicarica(id) {
+  openMedDetail(id);
+  mddRicarica();
+}
+function refreshScorteIfVisible() {
+  var p = document.getElementById('page-scorte');
+  if (p && p.classList.contains('active')) renderScorte();
 }
 
 async function setQty(medId) {
